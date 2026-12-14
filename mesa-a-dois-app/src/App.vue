@@ -7,12 +7,17 @@ type Slot='lunch'|'dinner'
 type Tab='plan'|'shop'|'prep'|'out'|'tastes'
 type Meal={recipe:Key;title:string;servings:number}
 type Entry=Record<string,any>
-const API=import.meta.env.VITE_MESA_URL + '/functions/v1/mesa-budget'
+const MESA_URL=import.meta.env.VITE_MESA_URL
+const API=MESA_URL+'/functions/v1/mesa-account'
 const PK=import.meta.env.VITE_MESA_KEY
-const budgetAuth=createClient("https://uxtkxttjapafvdfomqhx.supabase.co","eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InV4dGt4dHRqYXBhZnZkZm9tcWh4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTIyMzQzNTEsImV4cCI6MjEwNzgxMDM1MX0.YzCH1hx0Hd5SxrDjft0J-HWYY2Wc37sWY1uqmo82t5w",{
- auth:{storageKey:'mesa-a-dois:budget-auth:v1',persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}
+const mesaAuth=createClient(MESA_URL,PK,{
+ auth:{storageKey:'mesa-a-dois:account:v1',persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}
 })
-const email=ref(''),password=ref(''),seat=ref(''),names=ref<Record<string,string>>({a:'Perfil 1',b:'Perfil 2'}),entries=ref<Entry>({})
+const hash=new URLSearchParams(location.hash.slice(1))
+const invitation=hash.get('invite')||''
+const mode=ref<'login'|'setup'|'reset'|'saved'>(invitation?'setup':'login')
+const email=ref(''),password=ref(''),repeat=ref(''),recovery=ref(''),newKey=ref(''),copied=ref(false)
+const seat=ref(''),names=ref<Record<string,string>>({a:'Perfil 1',b:'Perfil 2'}),entries=ref<Entry>({})
 const sessionReady=ref(false),signingIn=ref(false)
 const busy=ref(false), loading=ref(false), connected=ref(false), error=ref(''), toast=ref(''), tab=ref<Tab>('plan'), modal=ref(false)
 const words=['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'], days=['Segunda','Terça','Quarta','Quinta','Sexta','Sábado','Domingo']
@@ -30,16 +35,16 @@ const fmt=(s:string,opts:Intl.DateTimeFormatOptions={day:'numeric',month:'short'
 const nowDay=today(),week=ref(monday(nowDay)), selected=ref((date(nowDay).getUTCDay()+6)%7)
 const cook=ref(add(week.value,-1))
 let requestId=0,timer:number,clearTimer:number
-if(new URLSearchParams(location.hash.slice(1)).has('code'))history.replaceState(null,'',location.pathname+location.search)
-try{localStorage.removeItem('mesa-a-dois:access:v2')}catch{}
+if(hash.has('invite')||hash.has('code'))history.replaceState(null,'',location.pathname+location.search)
+try{localStorage.removeItem('mesa-a-dois:access:v2');localStorage.removeItem('mesa-a-dois:budget-auth:v1')}catch{}
 function note(s:string){toast.value=s;clearTimeout(clearTimer);clearTimer=window.setTimeout(()=>toast.value='',4400)}
 async function rpc(operation:string,payload:Entry={},w=week.value){
- const {data,error:sessionError}=await budgetAuth.auth.getSession()
+ const {data,error:sessionError}=await mesaAuth.auth.getSession()
  if(sessionError)throw sessionError
- if(!data.session){resetView();throw Error('Entra com a tua conta do Budget.')}
+ if(!data.session){resetView();throw Error('Entra na tua conta Mesa a Dois.')}
  const rsp=await fetch(API,{method:'POST',headers:{apikey:PK,Authorization:'Bearer '+data.session.access_token,'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({operation,week_start:w,payload})})
  const v=await rsp.json().catch(()=>({}))
- if(rsp.status===401||rsp.status===403){resetView();error.value=v.error||'Esta conta não tem acesso.';void budgetAuth.auth.signOut({scope:'local'})}
+ if(rsp.status===401||rsp.status===403){resetView();error.value=v.error||'Esta conta não tem acesso.';void mesaAuth.auth.signOut({scope:'local'})}
  if(!rsp.ok||v.error)throw Error(v.error||'Não foi possível comunicar com o servidor.')
  return v
 }
@@ -68,19 +73,48 @@ async function access(){
  if(sessionReady.value){await reload(true);return}
  signingIn.value=true;error.value=''
  try{
-  const result=await budgetAuth.auth.signInWithPassword({email:email.value.trim(),password:password.value})
+  const result=await mesaAuth.auth.signInWithPassword({email:email.value.trim(),password:password.value})
   if(result.error||!result.data.session){
-   error.value=result.error?.status===429?'Demasiadas tentativas. Tenta novamente mais tarde.':result.error?.status===400?'Confirma o e-mail e a palavra-passe que usas no Budget.':'Não foi possível entrar no Budget. Tenta novamente.'
+   error.value=result.error?.status===429?'Demasiadas tentativas. Tenta novamente mais tarde.':result.error?.status===400?'Confirma o e-mail e a palavra-passe da Mesa a Dois.':'Não foi possível entrar na Mesa a Dois. Tenta novamente.'
    return
   }
   sessionReady.value=true
   await reload(true)
- }catch{error.value='Não foi possível entrar no Budget. Tenta novamente.'}
+ }catch{error.value='Não foi possível entrar na Mesa a Dois. Tenta novamente.'}
  finally{password.value='';signingIn.value=false}
+}
+const keyHex=(data:Uint8Array)=>Array.from(data,x=>x.toString(16).padStart(2,'0')).join('')
+async function saveAccount(){
+ if(signingIn.value)return
+ const action=mode.value
+ if(action!=='setup'&&action!=='reset')return
+ if(password.value!==repeat.value){error.value='As palavras-passe não coincidem.';return}
+ if(new TextEncoder().encode(password.value).length>72){error.value='A palavra-passe é demasiado longa. Usa até 72 bytes.';return}
+ const proof=action==='setup'?invitation:recovery.value.trim().replace(/[\s-]/g,'').toLowerCase()
+ if(!/^[a-f0-9]{64}$/.test(proof)){error.value='Confirma a chave de recuperação ou volta a abrir o convite.';return}
+ signingIn.value=true;error.value=''
+ try{
+  // Keep the candidate in memory across retries, never in the browser's persistent storage.
+  if(!newKey.value)newKey.value=keyHex(crypto.getRandomValues(new Uint8Array(32)))
+  const digest=keyHex(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(newKey.value))))
+  const response=await fetch(API,{method:'POST',headers:{apikey:PK,'Content-Type':'application/json'},cache:'no-store',
+   body:JSON.stringify({operation:action,proof,email:action==='setup'?email.value.trim():undefined,password:password.value,recovery_hash:digest})})
+  const result=await response.json().catch(()=>({}))
+  if(!response.ok||!result.ok){error.value=result.error||'Não foi possível terminar. Mantém a página aberta e tenta novamente.';return}
+  try{await mesaAuth.auth.signOut({scope:'local'})}catch{}
+  resetView();password.value='';repeat.value='';recovery.value='';copied.value=false;mode.value='saved'
+ }catch{error.value='Sem ligação. Mantém a página aberta e tenta novamente.'}
+ finally{signingIn.value=false}
+}
+function switchMode(next:'login'|'reset'){
+ mode.value=next;error.value='';password.value='';repeat.value='';recovery.value='';newKey.value='';copied.value=false
+}
+async function copyRecovery(){
+ try{await navigator.clipboard.writeText(newKey.value);copied.value=true}catch{copied.value=false}
 }
 async function logout(){
  resetView();password.value='';email.value='';error.value=''
- try{await budgetAuth.auth.signOut({scope:'local'})}catch{}
+ try{await mesaAuth.auth.signOut({scope:'local'})}catch{}
 }
 async function write(payload:Entry,s='Guardado.'){
  if(busy.value)return false
@@ -162,15 +196,16 @@ function storage(m:Meal & {date:string}){
 const voteLabel=(n:number)=>n===1?'Todas as semanas':n===2?'De 2 em 2 semanas':'Ainda sem voto'
 const consensus=computed(()=>entries.value['vote:a']&&entries.value['vote:a']===entries.value['vote:b']?entries.value['vote:a']:0)
 function nav(t:Tab){tab.value=t;window.scrollTo({top:0,behavior:'smooth'})}
-const {data:{subscription}}=budgetAuth.auth.onAuthStateChange(event=>{
+const {data:{subscription}}=mesaAuth.auth.onAuthStateChange(event=>{
  if(event==='SIGNED_OUT')resetView()
 })
 onMounted(async()=>{
  timer=window.setInterval(()=>void reload(),12000)
  window.addEventListener('focus',onFocus)
+ if(mode.value==='setup')return
  loading.value=true
  try{
-  const {data,error:sessionError}=await budgetAuth.auth.getSession()
+  const {data,error:sessionError}=await mesaAuth.auth.getSession()
   if(sessionError)throw sessionError
   sessionReady.value=!!data.session
   if(sessionReady.value)await reload(true)
@@ -183,13 +218,33 @@ function onFocus(){void reload()}
 <template>
 <div class="frame">
  <header class="topbar"><a class="wordmark" href="./"><span class="logo">◑</span><span>Mesa<span class="accent-text">.</span> a Dois</span></a><div class="topright"><span class="sync" v-if="seat"><i :class="{offline:!connected}"></i>{{ connected?'Em sincronia':'Sem ligação' }}</span><button v-if="seat" class="avatar" @click="logout" title="Sair deste dispositivo" aria-label="Sair deste dispositivo">{{ names[seat]?.[0] }}</button></div></header>
- <main v-if="!seat" class="unlock"><div class="unlock-graphic"><span>◑</span><i></i><i></i></div><div class="eyebrow">O VOSSO ESPAÇO A DOIS</div><h1>À mesa, juntos.</h1><p>Escolham os pratos da semana, preparem as compras e decidam quando sair.</p><form v-if="!loading&&!signingIn" @submit.prevent="access">
- <template v-if="!sessionReady">
- <label>E-mail do Budget<input type="email" v-model="email" placeholder="O teu e-mail" required autocomplete="username"></label>
- <label>Palavra-passe do Budget<input type="password" v-model="password" placeholder="A tua palavra-passe" required autocomplete="current-password"></label>
- </template>
- <button class="primary">{{sessionReady?'Tentar novamente':'Entrar com a conta do Budget'}}</button>
- </form><p v-else>A ligar à vossa mesa…</p><p v-if="error" class="error" role="alert">{{error}}</p><small>Usa o mesmo e-mail e a mesma palavra-passe do Budget. Os vossos dados continuam privados.</small></main>
+ <main v-if="!seat" class="unlock">
+  <div class="unlock-graphic"><span>◑</span><i></i><i></i></div><div class="eyebrow">O VOSSO ESPAÇO A DOIS</div>
+  <h1>{{mode==='setup'?'Cria a tua conta':mode==='reset'?'Recupera a tua conta':mode==='saved'?'Guarda a tua chave':'À mesa, juntos.'}}</h1>
+  <p v-if="mode==='login'">Escolham os pratos da semana, preparem as compras e decidam quando sair.</p>
+  <p v-else-if="mode==='setup'">Este convite só pode ser usado uma vez. Escolhe uma palavra-passe só para a Mesa a Dois.</p>
+  <p v-else-if="mode==='reset'">Usa a chave que guardaste ao criar a conta. Não precisas da palavra-passe do Budget.</p>
+  <div v-if="mode==='saved'">
+   <p>Guarda esta chave no teu gestor de palavras-passe ou num local seguro. É necessária se te esqueceres da palavra-passe. Não a partilhes.</p>
+   <label>Chave de recuperação<input readonly :value="newKey" @focus="($event.target as HTMLInputElement).select()"></label>
+   <div class="action-row"><button type="button" class="soft" @click="copyRecovery">{{copied?'Copiada':'Copiar chave'}}</button><button type="button" class="primary" @click="switchMode('login')">Já guardei a chave</button></div>
+  </div>
+  <form v-else-if="!loading&&!signingIn" @submit.prevent="mode==='login'?access():saveAccount()">
+   <template v-if="mode!=='login'||!sessionReady">
+    <label v-if="mode!=='reset'">E-mail<input type="email" v-model="email" placeholder="O teu e-mail" required maxlength="254" autocomplete="username"></label>
+    <label v-if="mode==='reset'">Chave de recuperação<input v-model="recovery" required maxlength="90" autocomplete="off" spellcheck="false"></label>
+    <label>{{mode==='login'?'Palavra-passe':'Nova palavra-passe'}}<input type="password" v-model="password" placeholder="A tua palavra-passe" required :minlength="mode==='login'?undefined:12" maxlength="72" :autocomplete="mode==='login'?'current-password':'new-password'"></label>
+    <label v-if="mode!=='login'">Confirmar palavra-passe<input type="password" v-model="repeat" required minlength="12" maxlength="72" autocomplete="new-password"></label>
+    <small v-if="mode!=='login'">Usa pelo menos 12 caracteres.</small>
+   </template>
+   <button class="primary">{{mode==='setup'?'Criar conta':mode==='reset'?'Guardar nova palavra-passe':sessionReady?'Tentar novamente':'Entrar'}}</button>
+   <button v-if="mode==='login'&&!sessionReady" type="button" class="soft" @click="switchMode('reset')">Esqueci-me da palavra-passe</button>
+   <button v-if="mode==='reset'" type="button" class="soft" @click="switchMode('login')">Voltar</button>
+  </form>
+  <p v-else>A ligar à vossa mesa…</p>
+  <p v-if="error" class="error" role="alert">{{error}}</p>
+  <small v-if="mode==='login'">Usa a tua conta Mesa a Dois. É independente do Budget.</small>
+ </main>
  <main v-else>
   <div class="intro"><div><div class="eyebrow">PLANEAMENTO PARTILHADO</div><h1>{{ {plan:'A nossa semana',shop:'Compras',prep:'Preparação',out:'À mesa, fora',tastes:'Os nossos gostos'}[tab] }}</h1></div><div class="date-switch"><button @click="move(add(week,-7))" aria-label="Semana anterior">‹</button><button @click="move(monday(today()))" title="Voltar a esta semana">{{interval}}</button><button @click="move(add(week,7))" aria-label="Semana seguinte">›</button></div></div>
   <nav class="tabs" aria-label="Secções"><button v-for="[id,l,icon] in tabs" :key="id" :aria-pressed="tab===id" @click="nav(id)"><span aria-hidden="true">{{icon}}</span>{{l}}</button></nav>

@@ -3,11 +3,9 @@ Planeador de refeições partilhado, feito com Vue 3, TypeScript e Vite. Publica
 
 Usa `npm ci` seguido de `npm run build`. O ficheiro de ambiente precisa de `VITE_MESA_URL` (URL pública do projeto) e `VITE_MESA_KEY` (chave **publicável**, nunca uma chave de serviço). O segredo de cada membro não faz parte deste repositório.
 
-## Connexion avec Budget
+## Comptes Mesa a Dois
 
-Mesa utilise la connexion e-mail/mot de passe du Budget avec une session locale
-distincte. Aucun compte n'est créé ou modifié dans Budget. L'Edge Function
-`mesa-budget` valide le jeton auprès du projet Auth de Budget. Le RPC réservé
-au service côté Mesa ne donne accès qu'aux deux comptes déjà associés aux profils.
-Les associations sont provisionnées en base, jamais dans le dépôt. Aucun repas
-ni budget repas n'est lu dans la base de Budget.
+Mesa a sa propre connexion. Les invitations sont individuelles et à usage unique.
+Chaque personne choisit son mot de passe, et garde sa clé de récupération hors de l'app.
+La clé de récupération est renouvelée à chaque réinitialisation. Seules les empreintes
+des invitations et des clés sont conservées dans le projet Mesa. Budget n'est pas utilisé.
