@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {computed,ref,watch,onMounted,onUnmounted} from 'vue'
 import {rec} from './recipes'
+import {estimateTotal,priceEstimate} from './shopping'
 import {createClient} from '@supabase/supabase-js'
 type Key=keyof typeof rec
 type Slot='lunch'|'dinner'
@@ -66,7 +67,7 @@ async function reload(force=false){
  }finally{if(n===requestId)loading.value=false}
 }
 function resetView(){
- requestId++;seat.value='';entries.value={};sessionReady.value=false;connected.value=false;loading.value=false;modal.value=false;tab.value='plan';fillForms()
+ requestId++;seat.value='';entries.value={};sessionReady.value=false;connected.value=false;loading.value=false;modal.value=false;tab.value='plan';closePrice();fillForms()
 }
 async function access(){
  if(signingIn.value)return
@@ -123,6 +124,7 @@ async function write(payload:Entry,s='Guardado.'){
 }
 function move(w:string){
  if(busy.value)return
+ closePrice()
  week.value=w;selected.value=w===monday(nowDay)?(date(nowDay).getUTCDay()+6)%7:0
  cook.value=add(w,-1);entries.value={};fillForms();void reload(true)
 }
@@ -149,16 +151,48 @@ const cart=computed(()=>{
  return [...map.values()].sort((a,b)=>a.name.localeCompare(b.name,'pt'))
 })
 const item=(id:string)=>entries.value['shop:'+id]||{checked:false,cents:null}
+const quoteId=(id:string)=>'estimate:'+id
+const quote=(id:string):number|null=>item(quoteId(id)).cents
 const bought=computed(()=>cart.value.filter(x=>item(x.id).checked).length)
-const spent=computed(()=>cart.value.reduce((sum,x)=>sum+(item(x.id).checked?item(x.id).cents||0:0),0))
-const missing=computed(()=>cart.value.filter(x=>item(x.id).checked&&item(x.id).cents===null).length)
+const totals=computed(()=>estimateTotal(cart.value.map(x=>({checked:item(x.id).checked,paid:item(x.id).cents,estimate:quote(x.id)})),budget.value.courses))
+const spent=computed(()=>totals.value.paid)
 const left=computed(()=>budget.value.courses-spent.value)
 const extra=ref({name:'',qty:''})
 async function addExtra(){if(await write({type:'extra',id:'x-'+crypto.randomUUID(),...extra.value},'Artigo adicionado.'))extra.value={name:'',qty:''}}
-function onCheck(id:string,ev:Event){void write({type:'shop',id,checked:(ev.target as HTMLInputElement).checked,cents:item(id).cents},'')}
-function onPrice(id:string,ev:Event){
- const v=ev.target as HTMLInputElement;if(!v.checkValidity()){v.reportValidity();return}
- void write({type:'shop',id,checked:item(id).checked,cents:v.value===''?null:cash(v.value)},'')
+async function onCheck(id:string,ev:Event){
+ const check=ev.target as HTMLInputElement
+ const previous=item(id).checked
+ if(!await write({type:'shop',id,checked:check.checked,cents:item(id).cents},''))check.checked=previous
+}
+const priceRow=ref('')
+const draftEstimate=ref(''),draftPaid=ref('')
+const priceMode=ref<'rate'|'pack'>('rate'),quantity=ref(''),unitPrice=ref(''),packSize=ref('')
+const estimateResult=computed(()=>String(unitPrice.value).trim()===''?null:priceEstimate(Number(quantity.value),Number(unitPrice.value),priceMode.value==='pack'?Number(packSize.value):null))
+function closePrice(){priceRow.value=''}
+function togglePrice(x:(typeof cart.value)[number]){
+ if(priceRow.value===x.id){closePrice();return}
+ priceRow.value=x.id
+ const p=item(x.id).cents, e=quote(x.id)
+ draftEstimate.value=e===null?'':(e/100).toFixed(2)
+ draftPaid.value=p===null?'':(p/100).toFixed(2)
+ quantity.value=typeof x.qty==='number'?String(x.unit==='g'?x.qty/1000:x.qty):''
+ unitPrice.value='';packSize.value='';priceMode.value='rate'
+}
+function savePrice(kind:'estimate'|'paid',id:string){
+ const value=kind==='estimate'?draftEstimate.value:draftPaid.value
+ const cents=value===''?null:cash(value)
+ if(cents!==null&&(!Number.isSafeInteger(cents)||cents<0||cents>1000000))return
+ void write(kind==='estimate'?{type:'shop',id:quoteId(id),checked:false,cents}:{type:'shop',id,checked:item(id).checked,cents},'Preço guardado.')
+}
+function useEstimate(){if(estimateResult.value!==null)draftEstimate.value=(estimateResult.value/100).toFixed(2)}
+async function copyShop(){
+ const lines=cart.value.filter(x=>!item(x.id).checked).map(x=>{
+  const e=quote(x.id),q=typeof x.qty==='number'?dec(x.qty):String(x.qty||'')
+  return '☐ '+x.name+(q?' · '+q+(x.unit?' '+x.unit:''):'')+(e===null?'':' · '+nominal(e)+' (est.)')
+ })
+ if(!lines.length)return
+ try{await navigator.clipboard.writeText(['Compras · '+interval.value,...lines].join('\n'));note('Lista copiada.')}
+ catch{note('Não foi possível copiar a lista.')}
 }
 const edit=ref({day:0,slot:'lunch' as Slot,recipe:'coxa' as Key,title:'',servings:2})
 function changeMeal(i:number,slot:Slot){const m=mealAt(i,slot);edit.value={day:i,slot,recipe:m?.recipe||'coxa',title:m?.title||'',servings:m?.servings||2};modal.value=true}
@@ -256,9 +290,41 @@ function onFocus(){void reload()}
    <div class="plan-list"><article v-for="(d,i) in days" :key="d" class="day-row" :class="{selected:i===selected}"><div class="date-tag"><strong>{{fmt(add(week,i),{day:'numeric'})}}</strong><span>{{words[i]}}</span></div><button v-for="[slot,title] in slots" :key="slot" class="meal-button" @click="changeMeal(i,slot)"><span>{{title}}</span><strong v-if="mealAt(i,slot)">{{label(mealAt(i,slot)!)}}</strong><strong v-else class="empty">+ Adicionar</strong></button></article></div>
   </section>
   <section v-if="tab==='shop'" class="flow">
-   <div class="section-head"><div><div class="eyebrow">À MEDIDA DA EMENTA</div><h2>Lista de compras</h2></div><span class="pill">{{bought}}/{{cart.length}} no carrinho</span></div>
-   <div class="card"><div class="moneyline"><span>Já registado <strong>{{nominal(spent)}}</strong></span><span>Disponível <strong :class="{danger:left<0}">{{nominal(left)}}</strong></span></div><p v-if="missing" class="muted">Faltam preços em {{missing}} artigos comprados.</p><div v-if="!cart.length" class="empty">Adiciona um prato à ementa ou um artigo aqui.</div>
-   <div v-for="x in cart" :key="x.id" class="shopline"><input type="checkbox" :aria-label="'Comprado: '+x.name" :checked="item(x.id).checked" :disabled="busy" @change="onCheck(x.id,$event)"><span>{{x.name}}<small>{{typeof x.qty==='number'?dec(x.qty):x.qty}} {{x.unit}}</small></span><input type="number" step=".01" min="0" max="10000" :disabled="busy" :aria-label="'Preço total: '+x.name" :value="item(x.id).cents===null?'':item(x.id).cents/100" placeholder="€" @change="onPrice(x.id,$event)"><button v-if="x.custom" class="icon" :disabled="busy" @click="write({type:'extra',id:x.id,clear:true})" :aria-label="'Remover '+x.name">×</button></div><p class="muted">Marca o que compraste e indica o preço total, não o preço por kg.</p></div>
+   <div class="section-head"><div><div class="eyebrow">À MEDIDA DA EMENTA</div><h2>Lista de compras</h2></div><span class="pill">{{bought}}/{{cart.length}} comprados</span></div>
+   <div class="card basket-summary" aria-live="polite">
+    <div class="eyebrow">ORÇAMENTO DE COMPRAS · {{nominal(budget.courses)}}</div>
+    <div class="basket-money"><div><span>{{totals.unpriced?'Previsão parcial':'Previsão da semana'}}</span><strong>{{nominal(totals.projected)}}</strong></div><div><span>Pago registado</span><strong>{{nominal(totals.paid)}}</strong></div></div>
+    <div class="basket-bottom"><strong v-if="totals.remaining<0" class="danger">{{nominal(-totals.remaining)}} acima do orçamento</strong><strong v-else-if="!totals.unpriced">{{nominal(totals.remaining)}} de margem prevista</strong><strong v-else>{{nominal(totals.remaining)}} de margem antes dos preços em falta</strong>
+    <small v-if="totals.unpriced">{{totals.unpriced}} sem preço</small></div>
+    <p v-if="totals.missingPaid" class="basket-note">{{totals.missingPaid}} artigo(s) marcado(s) como comprado(s) sem preço pago.</p>
+   </div>
+   <div class="card basket-list">
+    <div class="basket-top"><p class="muted">Os preços que indicarem ficam partilhados. Não são preços em tempo real.</p><button class="soft" type="button" @click="copyShop" :disabled="bought===cart.length">Copiar por comprar</button></div>
+    <div v-if="!cart.length" class="empty">Adiciona um prato à ementa ou um artigo aqui.</div>
+    <article v-for="x in cart" :key="x.id" class="basket-row">
+     <div class="shopline">
+      <input type="checkbox" :aria-label="'Comprado: '+x.name" :checked="item(x.id).checked" :disabled="busy" @change="onCheck(x.id,$event)">
+      <span>{{x.name}}<small>{{typeof x.qty==='number'?dec(x.qty):x.qty}} {{x.unit}}</small></span>
+      <button type="button" class="basket-price" :aria-expanded="priceRow===x.id" :aria-label="'Preço: '+x.name" @click="togglePrice(x)">
+       <strong>{{item(x.id).checked&&item(x.id).cents!==null?nominal(item(x.id).cents):quote(x.id)!==null?nominal(quote(x.id)!):'+ Preço'}}</strong>
+       <small v-if="item(x.id).checked&&item(x.id).cents!==null">Pago</small><small v-else-if="quote(x.id)!==null">Estimado</small>
+      </button>
+      <button v-if="x.custom" class="icon" :disabled="busy" @click="write({type:'extra',id:x.id,clear:true})" :aria-label="'Remover '+x.name">×</button>
+     </div>
+     <div v-if="priceRow===x.id" class="basket-editor">
+      <p class="muted">Indica o preço total da quantidade a comprar. Se a quantidade mudar, revê a estimativa.</p>
+      <form class="basket-priceform" @submit.prevent="savePrice('estimate',x.id)"><label>Estimativa (€)<input type="number" step=".01" min="0" max="10000" inputmode="decimal" v-model="draftEstimate" placeholder="Sem preço"></label><button class="soft" :disabled="busy">Guardar estimativa</button></form>
+      <details class="basket-calc"><summary>Calcular por kg, unidade ou embalagem</summary>
+       <p class="muted">Usa a mesma unidade para a quantidade e a embalagem. Ex.: 0,45 kg de batatas ou 8 asas.</p>
+       <div class="two"><label>Quantidade necessária<input type="number" min=".001" step="any" inputmode="decimal" v-model="quantity"></label><label>Tipo de preço<select v-model="priceMode"><option value="rate">Por kg / unidade</option><option value="pack">Por embalagem</option></select></label>
+       <label>Preço (€)<input type="number" min="0" max="10000" step=".01" inputmode="decimal" v-model="unitPrice"></label><label v-if="priceMode==='pack'">Quantidade por embalagem<input type="number" min=".001" step="any" inputmode="decimal" v-model="packSize"></label></div>
+       <button class="soft" type="button" :disabled="estimateResult===null" @click="useEstimate">{{estimateResult===null?'Usar cálculo':'Usar '+nominal(estimateResult)}}</button>
+      </details>
+      <form class="basket-priceform" @submit.prevent="savePrice('paid',x.id)"><label>Total pago (€)<input type="number" step=".01" min="0" max="10000" inputmode="decimal" v-model="draftPaid" placeholder="Sem preço"></label><button class="soft" :disabled="busy">Guardar total pago</button></form>
+      <small>O valor pago entra nas contas quando marcas o artigo como comprado.</small>
+     </div>
+    </article>
+   </div>
    <form class="card form" @submit.prevent="addExtra"><h3>Mais alguma coisa?</h3><div class="two"><label>Artigo<input v-model="extra.name" maxlength="90" placeholder="Ex.: Pão" required></label><label>Quantidade<input v-model="extra.qty" maxlength="50" placeholder="Ex.: 2 unidades"></label></div><button class="primary" :disabled="busy">Adicionar à lista</button></form>
    <form class="card form" @submit.prevent="write({type:'budget',courses:cash(budgets.courses),rest:cash(budgets.rest)})"><h3>Orçamento da semana</h3><p class="muted">Compras e restaurante são duas contas separadas. A sugestão de 65 € é editável.</p><div class="two"><label>Compras (€)<input type="number" step=".01" min="0" max="10000" v-model.number="budgets.courses" required></label><label>Restaurante (€)<input type="number" step=".01" min="0" max="10000" v-model.number="budgets.rest" required></label></div><button class="primary" :disabled="busy">Guardar orçamento</button></form>
   </section>
