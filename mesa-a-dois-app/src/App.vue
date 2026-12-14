@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import {computed,ref,watch,onMounted,onUnmounted} from 'vue'
 import {rec} from './recipes'
+import {createClient} from '@supabase/supabase-js'
 type Key=keyof typeof rec
 type Slot='lunch'|'dinner'
 type Tab='plan'|'shop'|'prep'|'out'|'tastes'
 type Meal={recipe:Key;title:string;servings:number}
 type Entry=Record<string,any>
-const API=import.meta.env.VITE_MESA_URL + '/rest/v1/rpc/mesa_api'
+const API=import.meta.env.VITE_MESA_URL + '/functions/v1/mesa-budget'
 const PK=import.meta.env.VITE_MESA_KEY
-const savedKey='mesa-a-dois:access:v2'
-const fragment=new URLSearchParams(location.hash.slice(1)).get('code')||''
-const storageGet=()=>{try{return localStorage.getItem(savedKey)||''}catch{return ''}}
-const code=ref(fragment||storageGet()),secret=ref(''),seat=ref(''),names=ref<Record<string,string>>({a:'Perfil 1',b:'Perfil 2'}),entries=ref<Entry>({})
+const budgetAuth=createClient("https://uxtkxttjapafvdfomqhx.supabase.co","eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InV4dGt4dHRqYXBhZnZkZm9tcWh4Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTIyMzQzNTEsImV4cCI6MjEwNzgxMDM1MX0.YzCH1hx0Hd5SxrDjft0J-HWYY2Wc37sWY1uqmo82t5w",{
+ auth:{storageKey:'mesa-a-dois:budget-auth:v1',persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}
+})
+const email=ref(''),password=ref(''),seat=ref(''),names=ref<Record<string,string>>({a:'Perfil 1',b:'Perfil 2'}),entries=ref<Entry>({})
+const sessionReady=ref(false),signingIn=ref(false)
 const busy=ref(false), loading=ref(false), connected=ref(false), error=ref(''), toast=ref(''), tab=ref<Tab>('plan'), modal=ref(false)
 const words=['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'], days=['Segunda','Terça','Quarta','Quinta','Sexta','Sábado','Domingo']
 const slots=[['lunch','Almoço'],['dinner','Jantar']] as const
@@ -28,16 +30,21 @@ const fmt=(s:string,opts:Intl.DateTimeFormatOptions={day:'numeric',month:'short'
 const nowDay=today(),week=ref(monday(nowDay)), selected=ref((date(nowDay).getUTCDay()+6)%7)
 const cook=ref(add(week.value,-1))
 let requestId=0,timer:number,clearTimer:number
-if(fragment)history.replaceState(null,'',location.pathname+location.search)
+if(new URLSearchParams(location.hash.slice(1)).has('code'))history.replaceState(null,'',location.pathname+location.search)
+try{localStorage.removeItem('mesa-a-dois:access:v2')}catch{}
 function note(s:string){toast.value=s;clearTimeout(clearTimer);clearTimer=window.setTimeout(()=>toast.value='',4400)}
 async function rpc(operation:string,payload:Entry={},w=week.value){
- const rsp=await fetch(API,{method:'POST',headers:{apikey:PK,'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({access_code:code.value,operation,week_start:w,payload})})
+ const {data,error:sessionError}=await budgetAuth.auth.getSession()
+ if(sessionError)throw sessionError
+ if(!data.session){resetView();throw Error('Entra com a tua conta do Budget.')}
+ const rsp=await fetch(API,{method:'POST',headers:{apikey:PK,Authorization:'Bearer '+data.session.access_token,'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({operation,week_start:w,payload})})
  const v=await rsp.json().catch(()=>({}))
+ if(rsp.status===401||rsp.status===403){resetView();error.value=v.error||'Esta conta não tem acesso.';void budgetAuth.auth.signOut({scope:'local'})}
  if(!rsp.ok||v.error)throw Error(v.error||'Não foi possível comunicar com o servidor.')
  return v
 }
 async function reload(force=false){
- if(!code.value || !force&&(busy.value||modal.value||document.hidden||document.activeElement?.matches('input,textarea,select')))return
+ if(!sessionReady.value || !force&&(busy.value||modal.value||document.hidden||document.activeElement?.matches('input,textarea,select')))return
  const target=week.value,n=++requestId
  if(!seat.value||force)loading.value=true
  try{
@@ -47,15 +54,34 @@ async function reload(force=false){
   const updateForm=JSON.stringify(entries.value)!==JSON.stringify(v.entries)||!seat.value
   seat.value=v.seat;names.value=v.names;entries.value=v.entries;connected.value=true;error.value=''
   if(updateForm)fillForms()
-  try{localStorage.setItem(savedKey,code.value)}catch{}
  }catch(ex){
   if(n!==requestId)return
   connected.value=false
   if(!seat.value)error.value=(ex as Error).message
  }finally{if(n===requestId)loading.value=false}
 }
-function access(){code.value=secret.value.trim();void reload(true)}
-function logout(){requestId++;seat.value='';entries.value={};code.value='';secret.value='';error.value='';connected.value=false;try{localStorage.removeItem(savedKey)}catch{}}
+function resetView(){
+ requestId++;seat.value='';entries.value={};sessionReady.value=false;connected.value=false;loading.value=false;modal.value=false;tab.value='plan';fillForms()
+}
+async function access(){
+ if(signingIn.value)return
+ if(sessionReady.value){await reload(true);return}
+ signingIn.value=true;error.value=''
+ try{
+  const result=await budgetAuth.auth.signInWithPassword({email:email.value.trim(),password:password.value})
+  if(result.error||!result.data.session){
+   error.value=result.error?.status===429?'Demasiadas tentativas. Tenta novamente mais tarde.':result.error?.status===400?'Confirma o e-mail e a palavra-passe que usas no Budget.':'Não foi possível entrar no Budget. Tenta novamente.'
+   return
+  }
+  sessionReady.value=true
+  await reload(true)
+ }catch{error.value='Não foi possível entrar no Budget. Tenta novamente.'}
+ finally{password.value='';signingIn.value=false}
+}
+async function logout(){
+ resetView();password.value='';email.value='';error.value=''
+ try{await budgetAuth.auth.signOut({scope:'local'})}catch{}
+}
 async function write(payload:Entry,s='Guardado.'){
  if(busy.value)return false
  busy.value=true
@@ -136,14 +162,34 @@ function storage(m:Meal & {date:string}){
 const voteLabel=(n:number)=>n===1?'Todas as semanas':n===2?'De 2 em 2 semanas':'Ainda sem voto'
 const consensus=computed(()=>entries.value['vote:a']&&entries.value['vote:a']===entries.value['vote:b']?entries.value['vote:a']:0)
 function nav(t:Tab){tab.value=t;window.scrollTo({top:0,behavior:'smooth'})}
-onMounted(()=>{void reload(true);timer=window.setInterval(()=>void reload(),8000);window.addEventListener('focus',onFocus)})
-onUnmounted(()=>{clearInterval(timer);window.removeEventListener('focus',onFocus)})
+const {data:{subscription}}=budgetAuth.auth.onAuthStateChange(event=>{
+ if(event==='SIGNED_OUT')resetView()
+})
+onMounted(async()=>{
+ timer=window.setInterval(()=>void reload(),12000)
+ window.addEventListener('focus',onFocus)
+ loading.value=true
+ try{
+  const {data,error:sessionError}=await budgetAuth.auth.getSession()
+  if(sessionError)throw sessionError
+  sessionReady.value=!!data.session
+  if(sessionReady.value)await reload(true)
+ }catch{error.value='Não foi possível verificar a sessão. Tenta entrar novamente.'}
+ finally{loading.value=false}
+})
+onUnmounted(()=>{subscription.unsubscribe();clearInterval(timer);window.removeEventListener('focus',onFocus)})
 function onFocus(){void reload()}
 </script>
 <template>
 <div class="frame">
  <header class="topbar"><a class="wordmark" href="./"><span class="logo">◑</span><span>Mesa<span class="accent-text">.</span> a Dois</span></a><div class="topright"><span class="sync" v-if="seat"><i :class="{offline:!connected}"></i>{{ connected?'Em sincronia':'Sem ligação' }}</span><button v-if="seat" class="avatar" @click="logout" title="Sair deste dispositivo" aria-label="Sair deste dispositivo">{{ names[seat]?.[0] }}</button></div></header>
- <main v-if="!seat" class="unlock"><div class="unlock-graphic"><span>◑</span><i></i><i></i></div><div class="eyebrow">O VOSSO ESPAÇO A DOIS</div><h1>À mesa, juntos.</h1><p>Escolham os pratos da semana, preparem as compras e decidam quando sair.</p><form v-if="!loading" @submit.prevent="access"><label>Código privado<input type="password" v-model="secret" placeholder="O teu código de acesso" required minlength="64" maxlength="64" autocomplete="off"></label><button class="primary">Abrir a nossa mesa</button></form><p v-else>A ligar à vossa mesa…</p><p v-if="error" class="error" role="alert">{{error}}</p><small>Só os dois perfis com um código privado têm acesso aos vossos dados.</small></main>
+ <main v-if="!seat" class="unlock"><div class="unlock-graphic"><span>◑</span><i></i><i></i></div><div class="eyebrow">O VOSSO ESPAÇO A DOIS</div><h1>À mesa, juntos.</h1><p>Escolham os pratos da semana, preparem as compras e decidam quando sair.</p><form v-if="!loading&&!signingIn" @submit.prevent="access">
+ <template v-if="!sessionReady">
+ <label>E-mail do Budget<input type="email" v-model="email" placeholder="O teu e-mail" required autocomplete="username"></label>
+ <label>Palavra-passe do Budget<input type="password" v-model="password" placeholder="A tua palavra-passe" required autocomplete="current-password"></label>
+ </template>
+ <button class="primary">{{sessionReady?'Tentar novamente':'Entrar com a conta do Budget'}}</button>
+ </form><p v-else>A ligar à vossa mesa…</p><p v-if="error" class="error" role="alert">{{error}}</p><small>Usa o mesmo e-mail e a mesma palavra-passe do Budget. Os vossos dados continuam privados.</small></main>
  <main v-else>
   <div class="intro"><div><div class="eyebrow">PLANEAMENTO PARTILHADO</div><h1>{{ {plan:'A nossa semana',shop:'Compras',prep:'Preparação',out:'À mesa, fora',tastes:'Os nossos gostos'}[tab] }}</h1></div><div class="date-switch"><button @click="move(add(week,-7))" aria-label="Semana anterior">‹</button><button @click="move(monday(today()))" title="Voltar a esta semana">{{interval}}</button><button @click="move(add(week,7))" aria-label="Semana seguinte">›</button></div></div>
   <nav class="tabs" aria-label="Secções"><button v-for="[id,l,icon] in tabs" :key="id" :aria-pressed="tab===id" @click="nav(id)"><span aria-hidden="true">{{icon}}</span>{{l}}</button></nav>
