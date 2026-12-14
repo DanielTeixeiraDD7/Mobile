@@ -1,35 +1,24 @@
 {
-  "name": "FitMaison – Objectif foot",
-  "short_name": "FitMaison",
-  "description": "Perte de poids et retour au football : séances au poids du corps à la maison ou au jardin, exercices expliqués, suivi du poids et nutrition.",
-  "lang": "fr",
+  "name": "Passo a Passo",
+  "short_name": "Passo a Passo",
+  "lang": "pt-PT",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "portrait",
-  "background_color": "#070b09",
-  "theme_color": "#070b09",
+  "theme_color": "#12342d",
+  "background_color": "#f0f3ea",
   "icons": [
     {
-      "src": "icons/icon-192.png",
+      "src": "./icon-192.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
-      "src": "icons/icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png"
-    },
-    {
-      "src": "icons/icon-512.png",
+      "src": "./icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "maskable"
-    },
-    {
-      "src": "icons/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml"
+      "purpose": "any"
     }
   ]
 }
