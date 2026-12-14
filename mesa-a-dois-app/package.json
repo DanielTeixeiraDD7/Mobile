@@ -1,0 +1,21 @@
+{
+  "name": "mesa-pages",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "build": "vite build",
+    "dev": "vite --host 0.0.0.0"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@vitejs/plugin-vue": "6.1.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.3",
+    "vue": "3.5.47"
+  }
+}

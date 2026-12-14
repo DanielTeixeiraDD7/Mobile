@@ -1,0 +1,180 @@
+<script setup lang="ts">
+import {computed,ref,watch,onMounted,onUnmounted} from 'vue'
+import {rec} from './recipes'
+type Key=keyof typeof rec
+type Slot='lunch'|'dinner'
+type Tab='plan'|'shop'|'prep'|'out'|'tastes'
+type Meal={recipe:Key;title:string;servings:number}
+type Entry=Record<string,any>
+const API=import.meta.env.VITE_MESA_URL + '/rest/v1/rpc/mesa_api'
+const PK=import.meta.env.VITE_MESA_KEY
+const savedKey='mesa-a-dois:access:v2'
+const fragment=new URLSearchParams(location.hash.slice(1)).get('code')||''
+const storageGet=()=>{try{return localStorage.getItem(savedKey)||''}catch{return ''}}
+const code=ref(fragment||storageGet()),secret=ref(''),seat=ref(''),names=ref<Record<string,string>>({a:'Perfil 1',b:'Perfil 2'}),entries=ref<Entry>({})
+const busy=ref(false), loading=ref(false), connected=ref(false), error=ref(''), toast=ref(''), tab=ref<Tab>('plan'), modal=ref(false)
+const words=['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'], days=['Segunda','Terça','Quarta','Quinta','Sexta','Sábado','Domingo']
+const slots=[['lunch','Almoço'],['dinner','Jantar']] as const
+const tabs:[Tab,string,string][]=[['plan','Semana','▦'],['shop','Compras','◫'],['prep','Preparar','◷'],['out','Saídas','✦'],['tastes','Gostos','♡']]
+const nominal=(x:number)=>new Intl.NumberFormat('pt-PT',{style:'currency',currency:'EUR'}).format(x/100)
+const dec=(x:number)=>new Intl.NumberFormat('pt-PT',{maximumFractionDigits:2}).format(x)
+const cash=(x:number|string|null)=>Math.round(Number(x||0)*100)
+const date=(s:string)=>new Date(s+'T12:00Z')
+const iso=(d:Date)=>d.toISOString().slice(0,10)
+function add(s:string,n:number){const d=date(s);d.setUTCDate(d.getUTCDate()+n);return iso(d)}
+const today=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Lisbon',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())
+const monday=(s:string)=>add(s,-((date(s).getUTCDay()+6)%7))
+const fmt=(s:string,opts:Intl.DateTimeFormatOptions={day:'numeric',month:'short'})=>new Intl.DateTimeFormat('pt-PT',{...opts,timeZone:'UTC'}).format(date(s))
+const nowDay=today(),week=ref(monday(nowDay)), selected=ref((date(nowDay).getUTCDay()+6)%7)
+const cook=ref(add(week.value,-1))
+let requestId=0,timer:number,clearTimer:number
+if(fragment)history.replaceState(null,'',location.pathname+location.search)
+function note(s:string){toast.value=s;clearTimeout(clearTimer);clearTimer=window.setTimeout(()=>toast.value='',4400)}
+async function rpc(operation:string,payload:Entry={},w=week.value){
+ const rsp=await fetch(API,{method:'POST',headers:{apikey:PK,'Content-Type':'application/json'},cache:'no-store',body:JSON.stringify({access_code:code.value,operation,week_start:w,payload})})
+ const v=await rsp.json().catch(()=>({}))
+ if(!rsp.ok||v.error)throw Error(v.error||'Não foi possível comunicar com o servidor.')
+ return v
+}
+async function reload(force=false){
+ if(!code.value || !force&&(busy.value||modal.value||document.hidden||document.activeElement?.matches('input,textarea,select')))return
+ const target=week.value,n=++requestId
+ if(!seat.value||force)loading.value=true
+ try{
+  const v=await rpc('read',{},target)
+  if(n!==requestId||week.value!==target)return
+  if(!force&&(busy.value||modal.value||document.activeElement?.matches('input,textarea,select')))return
+  const updateForm=JSON.stringify(entries.value)!==JSON.stringify(v.entries)||!seat.value
+  seat.value=v.seat;names.value=v.names;entries.value=v.entries;connected.value=true;error.value=''
+  if(updateForm)fillForms()
+  try{localStorage.setItem(savedKey,code.value)}catch{}
+ }catch(ex){
+  if(n!==requestId)return
+  connected.value=false
+  if(!seat.value)error.value=(ex as Error).message
+ }finally{if(n===requestId)loading.value=false}
+}
+function access(){code.value=secret.value.trim();void reload(true)}
+function logout(){requestId++;seat.value='';entries.value={};code.value='';secret.value='';error.value='';connected.value=false;try{localStorage.removeItem(savedKey)}catch{}}
+async function write(payload:Entry,s='Guardado.'){
+ if(busy.value)return false
+ busy.value=true
+ try{await rpc('write',payload);if(s)note(s);await reload(true);return true}catch(ex){note((ex as Error).message);return false}finally{busy.value=false}
+}
+function move(w:string){
+ if(busy.value)return
+ week.value=w;selected.value=w===monday(nowDay)?(date(nowDay).getUTCDay()+6)%7:0
+ cook.value=add(w,-1);entries.value={};fillForms();void reload(true)
+}
+const interval=computed(()=>fmt(week.value)+' – '+fmt(add(week.value,6)))
+const menu=computed(()=>days.flatMap((_,i)=>slots.flatMap(([slot,label])=>{
+ const m=entries.value['meal:'+i+':'+slot] as Meal|undefined
+ return m&&rec[m.recipe]?[{...m,day:i,slot,label,date:add(week.value,i)}]:[]
+})))
+const mealAt=(i:number,slot:Slot)=>menu.value.find(x=>x.day===i&&x.slot===slot)
+const hourNow=()=>Number(new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/Lisbon',hour:'numeric',hourCycle:'h23'}).format(new Date()))
+const focusSlot=computed<Slot>(()=>add(week.value,selected.value)===nowDay&&hourNow()>=14?'dinner':'lunch')
+const focusMeal=computed(()=>mealAt(selected.value,focusSlot.value)||mealAt(selected.value,focusSlot.value==='dinner'?'lunch':'dinner'))
+const label=(m:Meal)=>m.title||rec[m.recipe][0]
+const budget=computed(()=>entries.value.budget||{courses:6500,rest:0})
+const outing=computed(()=>entries.value.outing||{name:'',estimate:0,paid:0,date:''})
+const budgets=ref({courses:65,rest:0}), outingForm=ref({name:'',date:'',estimate:0,paid:0}),tastes=ref({likes:'',avoids:''})
+function fillForms(){const b=budget.value,o=outing.value;budgets.value={courses:b.courses/100,rest:b.rest/100};outingForm.value={name:o.name,date:o.date,estimate:o.estimate/100,paid:o.paid/100};tastes.value={likes:'',avoids:'',...entries.value['taste:'+seat.value]}}
+const cart=computed(()=>{
+ const map=new Map<string,{id:string;name:string;qty:number|string;unit:string;custom:boolean}>()
+ for(const m of menu.value)for(const [name,q,unit] of rec[m.recipe][1]){
+  const id=name+'|'+unit, row=map.get(id)||{id,name,qty:0,unit,custom:false};row.qty=Number(row.qty)+q*m.servings/2;map.set(id,row)
+ }
+ for(const [k,v] of Object.entries(entries.value))if(k.startsWith('extra:')&&v)map.set(k.slice(6),{id:k.slice(6),name:v.name,qty:v.qty,unit:'',custom:true})
+ return [...map.values()].sort((a,b)=>a.name.localeCompare(b.name,'pt'))
+})
+const item=(id:string)=>entries.value['shop:'+id]||{checked:false,cents:null}
+const bought=computed(()=>cart.value.filter(x=>item(x.id).checked).length)
+const spent=computed(()=>cart.value.reduce((sum,x)=>sum+(item(x.id).checked?item(x.id).cents||0:0),0))
+const missing=computed(()=>cart.value.filter(x=>item(x.id).checked&&item(x.id).cents===null).length)
+const left=computed(()=>budget.value.courses-spent.value)
+const extra=ref({name:'',qty:''})
+async function addExtra(){if(await write({type:'extra',id:'x-'+crypto.randomUUID(),...extra.value},'Artigo adicionado.'))extra.value={name:'',qty:''}}
+function onCheck(id:string,ev:Event){void write({type:'shop',id,checked:(ev.target as HTMLInputElement).checked,cents:item(id).cents},'')}
+function onPrice(id:string,ev:Event){
+ const v=ev.target as HTMLInputElement;if(!v.checkValidity()){v.reportValidity();return}
+ void write({type:'shop',id,checked:item(id).checked,cents:v.value===''?null:cash(v.value)},'')
+}
+const edit=ref({day:0,slot:'lunch' as Slot,recipe:'coxa' as Key,title:'',servings:2})
+function changeMeal(i:number,slot:Slot){const m=mealAt(i,slot);edit.value={day:i,slot,recipe:m?.recipe||'coxa',title:m?.title||'',servings:m?.servings||2};modal.value=true}
+async function saveMeal(clear=false){if(await write({type:'meal',...edit.value,clear},clear?'Refeição retirada.':'Refeição guardada.'))modal.value=false}
+const fold=(s:string)=>s.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim()
+const split=(s:string)=>s.split(/[,;\n]+/).map(fold).filter(x=>x.length>1)
+const prefs=computed(()=>Object.values(entries.value).filter(x=>x&&typeof x.likes==='string'&&typeof x.avoids==='string'))
+const pool=computed(()=>{
+ const likes=prefs.value.flatMap(x=>split(x.likes)),avoids=prefs.value.flatMap(x=>split(x.avoids))
+ const score=(r:Key)=>{const txt=fold(rec[r][0]+' '+rec[r][1].map(x=>x[0]).join(' '));return avoids.some(x=>txt.includes(x))?-100:likes.filter(x=>txt.includes(x)).length}
+ return (Object.keys(rec) as Key[]).filter(r=>r!=='custom'&&r!=='restos'&&score(r)>=0).sort((a,b)=>score(b)-score(a))
+})
+async function seed(){
+ if(busy.value)return
+ if(!pool.value.length){note('Não encontrei pratos que respeitem os ingredientes a evitar.');return}
+ busy.value=true;let done=0
+ try{
+  for(const [day] of days.entries())for(const [slot] of slots){
+   if(mealAt(day,slot))continue
+   const choices=pool.value,ix=(day*3+(slot==='dinner'?1:0))%choices.length
+   await rpc('write',{type:'meal',day,slot,recipe:choices[ix],title:'',servings:2,seed:true});done++
+  }
+  note(done?'Sugestões adicionadas aos espaços vazios.':'A semana já está preenchida.')
+ }catch(ex){note((ex as Error).message)}finally{await reload(true);busy.value=false}
+}
+function storage(m:Meal & {date:string}){
+ const r=rec[m.recipe],d=Math.round((date(m.date).getTime()-date(cook.value||add(week.value,-1)).getTime())/86400000)
+ if(d<0)return {tag:'Antes da preparação',hint:'Escolhe uma data de preparação anterior à refeição.',warm:false}
+ if(r[3]==='fresh')return {tag:'Fazer na hora',hint:'Acabado de fazer fica melhor.',warm:false}
+ if(r[3]==='check')return {tag:'Confirmar conservação',hint:'Confirma a data e os ingredientes antes de guardar ou reaquecer.',warm:true}
+ const max=r[3]==='rice'?1:2
+ if(d>max)return {tag:'Congelar',hint:'Congela por doses após arrefecer. Passa a dose para o frigorífico na véspera.',warm:true}
+ return {tag:'Frigorífico',hint:r[3]==='rice'?'Até 24 h para o arroz. Se passar disso, congela.':'Até 48 h. Se o prazo terminar antes da refeição, congela.',warm:false}
+}
+const voteLabel=(n:number)=>n===1?'Todas as semanas':n===2?'De 2 em 2 semanas':'Ainda sem voto'
+const consensus=computed(()=>entries.value['vote:a']&&entries.value['vote:a']===entries.value['vote:b']?entries.value['vote:a']:0)
+function nav(t:Tab){tab.value=t;window.scrollTo({top:0,behavior:'smooth'})}
+onMounted(()=>{void reload(true);timer=window.setInterval(()=>void reload(),8000);window.addEventListener('focus',onFocus)})
+onUnmounted(()=>{clearInterval(timer);window.removeEventListener('focus',onFocus)})
+function onFocus(){void reload()}
+</script>
+<template>
+<div class="frame">
+ <header class="topbar"><a class="wordmark" href="./"><span class="logo">◑</span><span>Mesa<span class="accent-text">.</span> a Dois</span></a><div class="topright"><span class="sync" v-if="seat"><i :class="{offline:!connected}"></i>{{ connected?'Em sincronia':'Sem ligação' }}</span><button v-if="seat" class="avatar" @click="logout" title="Sair deste dispositivo" aria-label="Sair deste dispositivo">{{ names[seat]?.[0] }}</button></div></header>
+ <main v-if="!seat" class="unlock"><div class="unlock-graphic"><span>◑</span><i></i><i></i></div><div class="eyebrow">O VOSSO ESPAÇO A DOIS</div><h1>À mesa, juntos.</h1><p>Escolham os pratos da semana, preparem as compras e decidam quando sair.</p><form v-if="!loading" @submit.prevent="access"><label>Código privado<input type="password" v-model="secret" placeholder="O teu código de acesso" required minlength="64" maxlength="64" autocomplete="off"></label><button class="primary">Abrir a nossa mesa</button></form><p v-else>A ligar à vossa mesa…</p><p v-if="error" class="error" role="alert">{{error}}</p><small>Só os dois perfis com um código privado têm acesso aos vossos dados.</small></main>
+ <main v-else>
+  <div class="intro"><div><div class="eyebrow">PLANEAMENTO PARTILHADO</div><h1>{{ {plan:'A nossa semana',shop:'Compras',prep:'Preparação',out:'À mesa, fora',tastes:'Os nossos gostos'}[tab] }}</h1></div><div class="date-switch"><button @click="move(add(week,-7))" aria-label="Semana anterior">‹</button><button @click="move(monday(today()))" title="Voltar a esta semana">{{interval}}</button><button @click="move(add(week,7))" aria-label="Semana seguinte">›</button></div></div>
+  <nav class="tabs" aria-label="Secções"><button v-for="[id,l,icon] in tabs" :key="id" :aria-pressed="tab===id" @click="nav(id)"><span aria-hidden="true">{{icon}}</span>{{l}}</button></nav>
+  <section v-if="tab==='plan'" class="flow">
+   <div class="weekday" aria-label="Dia selecionado"><button v-for="(w,i) in words" :key="w" :aria-pressed="selected===i" @click="selected=i"><span>{{w}}</span><strong>{{fmt(add(week,i),{day:'numeric'})}}</strong><i :class="{filled:mealAt(i,'lunch')||mealAt(i,'dinner')}"></i></button></div>
+   <div class="feature"><div class="feature-text"><span class="eyebrow">{{days[selected]}} · {{focusMeal?.label || (focusSlot==='lunch'?'Almoço':'Jantar')}}</span><h2>{{focusMeal?label(focusMeal):'O que vamos comer?'}}</h2><p v-if="focusMeal">{{focusMeal.servings}} doses · {{storage(focusMeal).tag}}<span v-if="focusMeal.recipe!=='custom'">, se cozinhares {{fmt(cook || add(week,-1))}}</span></p><p v-else>Escolham um prato para começar.</p><button class="light" @click="changeMeal(selected,focusMeal?.slot||focusSlot)">{{focusMeal?'Editar refeição':'Escolher prato'}}<span aria-hidden="true">+</span></button></div><svg class="artwork" viewBox="0 0 280 230" aria-hidden="true"><defs><linearGradient id="plate"><stop stop-color="#f8f6e8"/><stop offset="1" stop-color="#dedaf5"/></linearGradient><linearGradient id="food"><stop stop-color="#ffad8b"/><stop offset="1" stop-color="#e0807a"/></linearGradient></defs><circle cx="161" cy="111" r="117" fill="#ffffff0e"/><circle cx="161" cy="111" r="101" fill="none" stroke="#ffffff30"/><circle cx="153" cy="107" r="78" fill="url(#plate)"/><circle cx="153" cy="107" r="62" fill="none" stroke="#a29cce" stroke-width="2"/><path d="M119 69c34-20 69 4 66 34-1 24-19 42-49 37-35-6-44-44-17-71Z" fill="url(#food)"/><path d="M119 86c8 2 11 0 16-8m19 13q11 6 16-3m-45 19q8 11 19 5m10 11q12 2 16-8" fill="none" stroke="#923e52" stroke-width="3" stroke-linecap="round"/><g fill="#4a8d75"><ellipse cx="176" cy="131" rx="8" ry="19" transform="rotate(43 176 131)"/><ellipse cx="194" cy="118" rx="7" ry="15" transform="rotate(67 194 118)"/><ellipse cx="139" cy="62" rx="7" ry="17" transform="rotate(-55 139 62)"/></g><circle cx="190" cy="154" r="7" fill="#fabc62"/><circle cx="107" cy="111" r="8" fill="#fabc62"/><path d="M54 45v56m-8-56v26q0 12 8 12t8-12V45m149-2q-9 13-9 39h9m0-39v77" stroke="#c9d1ff" stroke-width="3" fill="none" stroke-linecap="round"/><path d="m232 136 5 10 10 5-10 5-5 10-5-10-10-5 10-5Z" fill="#ffcd9c"/></svg></div>
+   <div class="snapshot"><div><span class="eyebrow">Compras</span><strong>{{nominal(spent)}} <small>de {{nominal(budget.courses)}}</small></strong></div><div><span class="eyebrow">Disponível</span><strong :class="{danger:left<0}">{{nominal(left)}}</strong></div><div><span class="eyebrow">Planeados</span><strong>{{menu.length}} <small>de 14</small></strong></div></div>
+   <div class="section-head"><div><div class="eyebrow">SEG A DOM</div><h2>A ementa completa</h2></div><button class="soft" :disabled="busy" @click="seed">✧ Sugerir menus</button></div>
+   <div class="plan-list"><article v-for="(d,i) in days" :key="d" class="day-row" :class="{selected:i===selected}"><div class="date-tag"><strong>{{fmt(add(week,i),{day:'numeric'})}}</strong><span>{{words[i]}}</span></div><button v-for="[slot,title] in slots" :key="slot" class="meal-button" @click="changeMeal(i,slot)"><span>{{title}}</span><strong v-if="mealAt(i,slot)">{{label(mealAt(i,slot)!)}}</strong><strong v-else class="empty">+ Adicionar</strong></button></article></div>
+  </section>
+  <section v-if="tab==='shop'" class="flow">
+   <div class="section-head"><div><div class="eyebrow">À MEDIDA DA EMENTA</div><h2>Lista de compras</h2></div><span class="pill">{{bought}}/{{cart.length}} no carrinho</span></div>
+   <div class="card"><div class="moneyline"><span>Já registado <strong>{{nominal(spent)}}</strong></span><span>Disponível <strong :class="{danger:left<0}">{{nominal(left)}}</strong></span></div><p v-if="missing" class="muted">Faltam preços em {{missing}} artigos comprados.</p><div v-if="!cart.length" class="empty">Adiciona um prato à ementa ou um artigo aqui.</div>
+   <div v-for="x in cart" :key="x.id" class="shopline"><input type="checkbox" :aria-label="'Comprado: '+x.name" :checked="item(x.id).checked" :disabled="busy" @change="onCheck(x.id,$event)"><span>{{x.name}}<small>{{typeof x.qty==='number'?dec(x.qty):x.qty}} {{x.unit}}</small></span><input type="number" step=".01" min="0" max="10000" :disabled="busy" :aria-label="'Preço total: '+x.name" :value="item(x.id).cents===null?'':item(x.id).cents/100" placeholder="€" @change="onPrice(x.id,$event)"><button v-if="x.custom" class="icon" :disabled="busy" @click="write({type:'extra',id:x.id,clear:true})" :aria-label="'Remover '+x.name">×</button></div><p class="muted">Marca o que compraste e indica o preço total, não o preço por kg.</p></div>
+   <form class="card form" @submit.prevent="addExtra"><h3>Mais alguma coisa?</h3><div class="two"><label>Artigo<input v-model="extra.name" maxlength="90" placeholder="Ex.: Pão" required></label><label>Quantidade<input v-model="extra.qty" maxlength="50" placeholder="Ex.: 2 unidades"></label></div><button class="primary" :disabled="busy">Adicionar à lista</button></form>
+   <form class="card form" @submit.prevent="write({type:'budget',courses:cash(budgets.courses),rest:cash(budgets.rest)})"><h3>Orçamento da semana</h3><p class="muted">Compras e restaurante são duas contas separadas. A sugestão de 65 € é editável.</p><div class="two"><label>Compras (€)<input type="number" step=".01" min="0" max="10000" v-model.number="budgets.courses" required></label><label>Restaurante (€)<input type="number" step=".01" min="0" max="10000" v-model.number="budgets.rest" required></label></div><button class="primary" :disabled="busy">Guardar orçamento</button></form>
+  </section>
+  <section v-if="tab==='prep'" class="flow"><div class="card tinted"><div class="eyebrow">MENOS TEMPO NA COZINHA</div><h2>Prepara em duas sessões</h2><p>Experimenta cozinhar ao domingo e à quarta. Guarda as doses em caixas pequenas e escreve o nome e a data.</p><label>Simular uma sessão em<input type="date" v-model="cook"></label></div>
+   <div v-if="!menu.length" class="card empty">Escolhe refeições na ementa para ver o plano de preparação.</div>
+   <div v-else class="prep-grid"><article class="card" v-for="m in menu" :key="m.day+m.slot"><span class="pill" :class="{warm:storage(m).warm}">{{storage(m).tag}}</span><h3>{{label(m)}}</h3><small>{{days[m.day]}} · {{m.label}} · {{m.servings}} doses</small><p>{{storage(m).hint}}</p><p class="muted">{{rec[m.recipe][2]}}</p></article></div>
+   <details class="card"><summary>Regras de segurança alimentar</summary><ul><li>Divide em recipientes pequenos e leva ao frio até 2 horas. Prefere frigorífico entre 0 e 5 °C e congelador a −18 °C ou menos.</li><li>Sobras refrigeradas: até 48 horas, ou congela após arrefecer. Arroz cozido: arrefece idealmente em 1 hora e consome em 24 horas se o guardares no frigorífico.</li><li>Descongela no frigorífico. Reaquece só a dose necessária, uma única vez, até estar bem quente por inteiro. Confirma as horas reais, não só a data. O cheiro não indica se está seguro.</li></ul><a href="https://www.food.gov.uk/safety-hygiene/cooking-your-food" target="_blank" rel="noopener noreferrer">Fonte: Food Standards Agency</a></details>
+  </section>
+  <section v-if="tab==='out'" class="flow"><div class="card tinted"><div class="eyebrow">UMA DECISÃO A DOIS</div><h2>Com que frequência?</h2><p>O teu voto não altera o da outra pessoa. Quando coincidirem, está combinado.</p><div class="action-row"><button v-for="n in [1,2,0]" :key="n" class="soft" :aria-pressed="(entries['vote:'+seat]||0)===n" :disabled="busy" @click="write({type:'vote',vote:n},'Voto guardado.')">{{n?voteLabel(n):'Retirar voto'}}</button></div><div class="voter" v-for="s in ['a','b']" :key="s"><strong>{{names[s]}}</strong><span>{{voteLabel(entries['vote:'+s])}}</span></div><div class="agreement">{{consensus?'Combinado: '+voteLabel(consensus):'Ainda não há acordo.'}}<span v-if="consensus&&outing.date"> · Próxima referência: {{fmt(add(outing.date,consensus*7))}}</span></div></div>
+   <form class="card form" @submit.prevent="write({type:'outing',name:outingForm.name,date:outingForm.date,estimate:cash(outingForm.estimate),paid:cash(outingForm.paid)})"><h3>Uma saída nesta semana</h3><p class="muted">Orçamento do restaurante: {{nominal(budget.rest)}}.</p><div class="two"><label>Dia<input type="date" :min="week" :max="add(week,6)" v-model="outingForm.date"></label><label>Local ou ideia<input v-model="outingForm.name" maxlength="100" placeholder="Ex.: Pizzaria"></label><label>Estimativa (€)<input type="number" step=".01" min="0" max="10000" v-model.number="outingForm.estimate" required></label><label>Total pago (€)<input type="number" step=".01" min="0" max="10000" v-model.number="outingForm.paid" required></label></div><p v-if="cash(outingForm.paid||outingForm.estimate)>budget.rest" class="danger">Este valor ultrapassa o orçamento definido.</p><button class="primary" :disabled="busy">Guardar saída</button></form>
+  </section>
+  <section v-if="tab==='tastes'" class="flow"><div class="card tinted"><div class="eyebrow">PRATOS QUE FAZEM SENTIDO PARA VOCÊS</div><h2>Cada um escolhe.</h2><p>As sugestões dão prioridade aos pratos de que gostam e evitam os termos indicados. Separa os alimentos por vírgulas, por exemplo «frango, massa».</p></div>
+   <form class="card form" @submit.prevent="write({type:'taste',...tastes},'Gostos guardados.')"><h3>Os gostos de {{names[seat]}}</h3><label>Prefiro<textarea maxlength="350" v-model="tastes.likes" placeholder="Ex.: frango, massa, batata"></textarea></label><label>Quero evitar<textarea maxlength="350" v-model="tastes.avoids" placeholder="Ex.: atum, salsichas"></textarea></label><p class="muted">Isto não é um filtro de alergénios. Confirma sempre os ingredientes.</p><button class="primary" :disabled="busy">Guardar os meus gostos</button></form>
+   <div class="card"><h3>Ideias que combinam convosco</h3><div class="action-row"><span class="pill" v-for="r in pool.slice(0,6)" :key="r">{{rec[r][0]}}</span></div><p v-if="!pool.length" class="empty">Ainda não há sugestões compatíveis.</p></div>
+  </section>
+ </main>
+ <Transition><div v-if="modal" class="modal-shade" @click.self="modal=false" @keydown.esc="modal=false"><form class="modal form" role="dialog" aria-modal="true" aria-labelledby="modalHeading" @submit.prevent="saveMeal()"><div class="section-head"><div><div class="eyebrow">{{days[edit.day]}} · {{edit.slot==='lunch'?'Almoço':'Jantar'}}</div><h2 id="modalHeading">Escolher o prato</h2></div><button class="icon" type="button" @click="modal=false" aria-label="Fechar">×</button></div><label>Prato<select v-model="edit.recipe"><option v-for="(r,k) in rec" :key="k" :value="k">{{r[0]}}</option></select></label><label v-if="edit.recipe==='custom'">Nome do prato<input v-model="edit.title" required maxlength="100"></label><label>Doses<input type="number" step="1" min="1" max="12" v-model.number="edit.servings" required></label><p class="muted">{{rec[edit.recipe][2]}}</p><div class="action-row"><button class="primary" :disabled="busy">Guardar refeição</button><button v-if="mealAt(edit.day,edit.slot)" type="button" class="soft" :disabled="busy" @click="saveMeal(true)">Retirar</button></div></form></div></Transition>
+ <footer>Mesa a Dois · O vosso plano, sem ligar à aplicação Budget.</footer><Transition><div v-if="toast" class="toast" role="status">{{toast}}</div></Transition>
+</div>
+</template>
