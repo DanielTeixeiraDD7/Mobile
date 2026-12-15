@@ -2,6 +2,7 @@
 import {computed,ref,watch,onMounted,onUnmounted} from 'vue'
 import {rec} from './recipes'
 import {estimateTotal,priceEstimate} from './shopping'
+import {stores,catalogQuote,observedOn,type StoreId} from './store-prices'
 import {createClient} from '@supabase/supabase-js'
 type Key=keyof typeof rec
 type Slot='lunch'|'dinner'
@@ -67,7 +68,7 @@ async function reload(force=false){
  }finally{if(n===requestId)loading.value=false}
 }
 function resetView(){
- requestId++;seat.value='';entries.value={};sessionReady.value=false;connected.value=false;loading.value=false;modal.value=false;tab.value='plan';closePrice();fillForms()
+ requestId++;seat.value='';entries.value={};sessionReady.value=false;connected.value=false;loading.value=false;modal.value=false;tab.value='plan';closePrice();closeStorePrice();fillForms()
 }
 async function access(){
  if(signingIn.value)return
@@ -124,7 +125,7 @@ async function write(payload:Entry,s='Guardado.'){
 }
 function move(w:string){
  if(busy.value)return
- closePrice()
+ closePrice();closeStorePrice()
  week.value=w;selected.value=w===monday(nowDay)?(date(nowDay).getUTCDay()+6)%7:0
  cook.value=add(w,-1);entries.value={};fillForms();void reload(true)
 }
@@ -193,6 +194,39 @@ async function copyShop(){
  if(!lines.length)return
  try{await navigator.clipboard.writeText(['Compras · '+interval.value,...lines].join('\n'));note('Lista copiada.')}
  catch{note('Não foi possível copiar a lista.')}
+}
+const storeView=ref<StoreId>('continente'),storeEdit=ref(''),storeDraft=ref('')
+const currentStore=computed(()=>stores.find(x=>x.id===storeView.value)!)
+const pending=computed(()=>cart.value.filter(x=>!item(x.id).checked))
+const storeKey=(store:StoreId,id:string)=>'store:'+store+':'+id
+function readStoreQuote(store:StoreId,x:(typeof cart.value)[number]){
+ const personal=item(storeKey(store,x.id)).cents as number|null
+ const ref=catalogQuote(store,x.id,x.qty,today())
+ return {manual:personal,catalog:ref,total:personal??ref?.total??null}
+}
+const comparisons=computed(()=>stores.map(store=>{
+ const quotes=pending.value.map(x=>readStoreQuote(store.id,x)).filter(x=>x.total!==null)
+ return {...store,coverage:quotes.length,total:quotes.reduce((sum,x)=>sum+x.total!,0)}
+}))
+const completeMinimum=computed(()=>{
+ const complete=comparisons.value.filter(x=>pending.value.length>0&&x.coverage===pending.value.length)
+ return complete.length<2?null:Math.min(...complete.map(x=>x.total))
+})
+const storeRows=computed(()=>pending.value.map(x=>({...x,...readStoreQuote(storeView.value,x)})))
+function closeStorePrice(){storeEdit.value='';storeDraft.value=''}
+function changeStore(id:StoreId){storeView.value=id;closeStorePrice()}
+function editStorePrice(id:string,amount:number|null){
+ storeEdit.value=id;storeDraft.value=amount===null?'':(amount/100).toFixed(2)
+}
+async function saveStorePrice(id:string){
+ const key=storeKey(storeView.value,id)
+ const cents=storeDraft.value===''?null:cash(storeDraft.value)
+ if(cents!==null&&(!Number.isSafeInteger(cents)||cents<0||cents>1000000))return
+ if(await write({type:'shop',id:key,checked:false,cents},'Preço da loja guardado.')&&storeEdit.value===id)closeStorePrice()
+}
+function useStoreQuote(id:string,cents:number){
+ if(cents<0||cents>1000000||!Number.isSafeInteger(cents))return
+ void write({type:'shop',id:quoteId(id),checked:false,cents},'Estimativa atualizada.')
 }
 const edit=ref({day:0,slot:'lunch' as Slot,recipe:'coxa' as Key,title:'',servings:2})
 function changeMeal(i:number,slot:Slot){const m=mealAt(i,slot);edit.value={day:i,slot,recipe:m?.recipe||'coxa',title:m?.title||'',servings:m?.servings||2};modal.value=true}
@@ -325,6 +359,30 @@ function onFocus(){void reload()}
      </div>
     </article>
    </div>
+   <details class="card compare-card">
+    <summary>Comparar supermercados</summary>
+    <p class="muted">Compara os artigos por comprar, para as mesmas quantidades. Os preços guardados por vocês ficam partilhados nesta semana. Não alteram a previsão sem escolherem um preço.</p>
+    <div class="store-tabs" aria-label="Supermercados">
+     <button v-for="store in comparisons" :key="store.id" :aria-pressed="storeView===store.id" type="button" class="store-tab" @click="changeStore(store.id)">
+      <strong>{{store.name}}</strong><span>{{store.coverage ? nominal(store.total) : 'Sem preços'}}</span>
+      <small>{{store.coverage}}/{{pending.length}} com preço<span v-if="completeMinimum!==null&&store.coverage===pending.length&&store.total===completeMinimum"> · Menor total</span></small>
+     </button>
+    </div>
+    <p class="muted">Só comparamos totais quando há preço para todos os artigos por comprar. Referências online indicativas, sem confirmar stock ou preço da loja.</p>
+    <div class="store-top"><strong>{{currentStore.name}}</strong><a :href="currentStore.url" target="_blank" rel="noopener noreferrer">Abrir site ↗</a></div>
+    <p v-if="!pending.length" class="empty">Não há artigos por comprar.</p>
+    <article v-for="x in storeRows" :key="x.id" class="store-row">
+     <div class="store-line">
+      <div><strong>{{x.name}}</strong><small>{{typeof x.qty==='number'?dec(x.qty):x.qty}} {{x.unit}}</small></div>
+      <button class="basket-price" type="button" :disabled="busy" :aria-label="'Preço em '+currentStore.name+': '+x.name" @click="storeEdit===x.id ? closeStorePrice() : editStorePrice(x.id,x.manual)">{{x.total===null?'+ Preço':nominal(x.total)}}</button>
+     </div>
+     <small v-if="x.manual===null&&x.catalog" class="store-source"><a :href="x.catalog.url" target="_blank" rel="noopener noreferrer">{{x.catalog.label}} · {{nominal(x.catalog.cents)}} por emb.</a> · Visto em {{fmt(observedOn)}}</small>
+     <small v-else-if="x.manual!==null" class="store-source">Preço indicado por vocês</small>
+     <form v-if="storeEdit===x.id" class="basket-priceform" @submit.prevent="saveStorePrice(x.id)"><label>Total para esta quantidade (€)<input type="number" step=".01" min="0" max="10000" inputmode="decimal" v-model="storeDraft" placeholder="Sem preço"></label><button class="soft" :disabled="busy">Guardar preço da loja</button></form>
+     <button v-if="x.total!==null&&quote(x.id)!==x.total" type="button" class="store-adopt" :disabled="busy" @click="useStoreQuote(x.id,x.total)">Usar na estimativa</button>
+     <small v-else-if="x.total!==null" class="store-source">Já aplicado à estimativa</small>
+    </article>
+   </details>
    <form class="card form" @submit.prevent="addExtra"><h3>Mais alguma coisa?</h3><div class="two"><label>Artigo<input v-model="extra.name" maxlength="90" placeholder="Ex.: Pão" required></label><label>Quantidade<input v-model="extra.qty" maxlength="50" placeholder="Ex.: 2 unidades"></label></div><button class="primary" :disabled="busy">Adicionar à lista</button></form>
    <form class="card form" @submit.prevent="write({type:'budget',courses:cash(budgets.courses),rest:cash(budgets.rest)})"><h3>Orçamento da semana</h3><p class="muted">Compras e restaurante são duas contas separadas. A sugestão de 65 € é editável.</p><div class="two"><label>Compras (€)<input type="number" step=".01" min="0" max="10000" v-model.number="budgets.courses" required></label><label>Restaurante (€)<input type="number" step=".01" min="0" max="10000" v-model.number="budgets.rest" required></label></div><button class="primary" :disabled="busy">Guardar orçamento</button></form>
   </section>

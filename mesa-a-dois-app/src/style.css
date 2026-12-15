@@ -23,3 +23,16 @@
 .basket-calc{padding:7px 0;border-block:1px solid #dce5f4}
 .basket-calc > :not(summary){margin-top:7px}
 @media(max-width:480px){.basket-editor{margin-left:0}.basket-list .shopline{gap:7px}}
+
+.compare-card summary{cursor:pointer;color:#203b80;font-weight:800}
+.store-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;margin:12px 0}
+.store-tab{display:grid;gap:3px;text-align:left;background:#f4f6fb;color:#21324f;border:1px solid #d5deef;border-radius:12px;padding:8px;line-height:1.2;overflow-wrap:anywhere}
+.store-tab[aria-pressed=true]{background:#e8efff;border-color:#7593dd;color:#213f8c}
+.store-tab small,.store-source{font-size:.77rem}
+.store-tab span{font-size:.87rem}
+.store-top,.store-line{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.store-line small,.store-source{display:block}
+.store-row{border-top:1px solid var(--line);margin-top:7px;padding-top:7px}
+.store-row form,.store-adopt{margin-top:5px}
+.store-adopt{padding:7px 0;min-height:37px;background:transparent;border:0;color:#294787;text-align:left;text-decoration:underline}
+@media(max-width:600px){.store-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}
