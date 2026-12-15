@@ -20,3 +20,8 @@ export function priceEstimate(quantity: number, price: number, pack: number | nu
  const cents=Math.round(units*Math.round(price*100)+1e-9)
  return cents<=1000000 ? cents : null
 }
+
+// A line total only describes the quantity it was quoted for.
+// A separate namespace keeps older unscoped values available for review only.
+export const quantityPriceId = (id: string,qty:number|string) =>
+ 'qty2:'+id+':'+(typeof qty==='number'?'n'+qty.toFixed(7):'s'+qty.trim())
