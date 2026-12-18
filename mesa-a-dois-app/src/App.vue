@@ -2,7 +2,7 @@
 import {computed,ref,watch,onMounted,onUnmounted} from 'vue'
 import {rec} from './recipes'
 import {estimateTotal,priceEstimate,quantityPriceId} from './shopping'
-import {stores,catalogQuote,observedOn,type StoreId} from './store-prices'
+import {stores,catalogQuote,fetchCatalog,isCurrent,type StoreId,type Reference} from './store-prices'
 import {createClient} from '@supabase/supabase-js'
 type Key=keyof typeof rec
 type Slot='lunch'|'dinner'
@@ -203,6 +203,15 @@ async function copyShop(){
  catch{note('Não foi possível copiar a lista.')}
 }
 const storeView=ref<StoreId>('continente'),storeEdit=ref(''),storeDraft=ref(''),storeEditKey=ref('')
+const publicPrices=ref<Reference[]>([]),priceDay=ref(today()),publicPriceStatus=ref<'loading'|'ready'|'error'>('loading')
+const currentPublic=computed(()=>publicPrices.value.filter(r=>isCurrent(r,priceDay.value)))
+const lastPublicDate=computed(()=>currentPublic.value.map(r=>r.observedOn).sort().at(-1))
+const publicStoreCount=computed(()=>new Set(currentPublic.value.map(r=>r.store)).size)
+async function refreshPublicPrices(){
+ priceDay.value=today()
+ try{publicPrices.value=await fetchCatalog();publicPriceStatus.value='ready'}
+ catch{publicPrices.value=[];publicPriceStatus.value='error'}
+}
 const currentStore=computed(()=>stores.find(x=>x.id===storeView.value)!)
 const pending=computed(()=>cart.value.filter(x=>!item(x.id).checked))
 const storeKey=(store:StoreId,id:string)=>'store:'+store+':'+id
@@ -210,7 +219,7 @@ const scopedStoreKey=(store:StoreId,x:CartLine)=>quantityPriceId(storeKey(store,
 function readStoreQuote(store:StoreId,x:CartLine){
  const base=storeKey(store,x.id)
  const personal=item(scopedStoreKey(store,x)).cents as number|null
- const ref=catalogQuote(store,x.id,x.qty,today())
+ const ref=catalogQuote(publicPrices.value,store,x.id,x.qty,priceDay.value)
  return {manual:personal,catalog:ref,total:personal??ref?.total??null,review:personal===null&&olderPrice(base),legacy:item(base).cents as number|null}
 }
 const comparisons=computed(()=>stores.map(store=>{
@@ -278,7 +287,8 @@ const {data:{subscription}}=mesaAuth.auth.onAuthStateChange(event=>{
  if(event==='SIGNED_OUT')resetView()
 })
 onMounted(async()=>{
- timer=window.setInterval(()=>void reload(),12000)
+ void refreshPublicPrices()
+ timer=window.setInterval(()=>{priceDay.value=today();void reload()},12000)
  window.addEventListener('focus',onFocus)
  if(mode.value==='setup')return
  loading.value=true
@@ -291,7 +301,7 @@ onMounted(async()=>{
  finally{loading.value=false}
 })
 onUnmounted(()=>{subscription.unsubscribe();clearInterval(timer);window.removeEventListener('focus',onFocus)})
-function onFocus(){void reload()}
+function onFocus(){void refreshPublicPrices();void reload()}
 </script>
 <template>
 <div class="frame">
@@ -373,6 +383,9 @@ function onFocus(){void reload()}
    <details class="card compare-card">
     <summary>Comparar supermercados</summary>
     <p class="muted">Compara os artigos por comprar, para as mesmas quantidades. Os preços guardados por vocês ficam partilhados nesta semana. Não alteram a previsão sem escolherem um preço.</p>
+    <p class="muted" v-if="lastPublicDate">Último levantamento: {{fmt(lastPublicDate)}} · {{currentPublic.length}} referências em {{publicStoreCount}} {{publicStoreCount===1?'supermercado':'supermercados'}}.</p>
+    <p class="muted" v-else-if="publicPriceStatus==='ready'">Ainda sem referências públicas válidas.</p>
+    <p class="muted" v-else-if="publicPriceStatus==='error'">Não foi possível carregar o levantamento. Os preços guardados continuam disponíveis.</p>
     <div class="store-tabs" aria-label="Supermercados">
      <button v-for="store in comparisons" :key="store.id" :aria-pressed="storeView===store.id" type="button" class="store-tab" @click="changeStore(store.id)">
       <strong>{{store.name}}</strong><span>{{store.coverage ? nominal(store.total) : 'Sem preços'}}</span>
@@ -387,8 +400,9 @@ function onFocus(){void reload()}
       <div><strong>{{x.name}}</strong><small>{{typeof x.qty==='number'?dec(x.qty):x.qty}} {{x.unit}}</small></div>
       <button class="basket-price" type="button" :disabled="busy" :aria-label="'Preço em '+currentStore.name+': '+x.name" @click="storeEdit===x.id ? closeStorePrice() : editStorePrice(x,x.manual)">{{x.total===null?'+ Preço':nominal(x.total)}}</button>
      </div>
-     <small v-if="x.manual===null&&x.catalog" class="store-source"><a :href="x.catalog.url" target="_blank" rel="noopener noreferrer">{{x.catalog.label}} · {{nominal(x.catalog.cents)}} por emb.</a> · Visto em {{fmt(observedOn)}}</small>
+     <small v-if="x.manual===null&&x.catalog" class="store-source"><a :href="x.catalog.url" target="_blank" rel="noopener noreferrer">{{x.catalog.label}} · {{nominal(x.catalog.cents)}}/{{x.catalog.format==='kg'?'kg':'emb.'}}</a> · {{x.catalog.scope==='online'?'Preço online':'Promoção nacional'}} · Visto em {{fmt(x.catalog.observedOn)}}<span v-if="x.catalog.offer"> · {{x.catalog.offer.terms}} ({{fmt(x.catalog.offer.from)}} a {{fmt(x.catalog.offer.through)}})</span></small>
      <small v-else-if="x.manual!==null" class="store-source">Preço indicado por vocês</small>
+     <small v-for="offer in currentPublic.filter(r=>r.store===storeView&&r.id===x.id&&r.offer&&r.offer.condition!=='none')" :key="offer.url+offer.offer?.condition" class="store-source"><a :href="offer.url" target="_blank" rel="noopener noreferrer">{{offer.label}} · {{nominal(offer.cents)}}/{{offer.format==='kg'?'kg':'emb.'}}</a> · {{offer.offer?.terms}} · Até {{fmt(offer.offer!.through)}} (não incluído no total)</small>
      <small v-if="x.review" class="store-source">Preço a confirmar para esta quantidade<span v-if="x.legacy!==null"> (valor anterior: {{nominal(x.legacy)}})</span>.</small>
      <form v-if="storeEdit===x.id" class="basket-priceform" @submit.prevent="saveStorePrice(x)"><label>Total para esta quantidade (€)<input type="number" step=".01" min="0" max="10000" inputmode="decimal" v-model="storeDraft" placeholder="Sem preço"></label><button class="soft" :disabled="busy">Guardar preço da loja</button></form>
      <button v-if="x.total!==null&&quote(x)!==x.total" type="button" class="store-adopt" :disabled="busy" @click="useStoreQuote(x,x.total)">Usar na estimativa</button>

@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "references": [
+    {
+      "store": "continente",
+      "id": "Massa|g",
+      "cents": 69,
+      "pack": 500,
+      "label": "Esparguete Continente · 500 g",
+      "url": "https://www.continente.pt/produto/massa-esparguete-continente-5254224.html",
+      "observedOn": "2026-12-18",
+      "until": "2026-12-24",
+      "scope": "online",
+      "format": "pack"
+    },
+    {
+      "store": "continente",
+      "id": "Arroz|g",
+      "cents": 99,
+      "pack": 1000,
+      "label": "Arroz agulha Continente · 1 kg",
+      "url": "https://www.continente.pt/produto/arroz-agulha-continente-6927230.html",
+      "observedOn": "2026-12-18",
+      "until": "2026-12-25",
+      "scope": "online",
+      "format": "pack",
+      "offer": {
+        "from": "2026-12-15",
+        "through": "2026-12-25",
+        "terms": "Promoção online",
+        "condition": "none"
+      }
+    },
+    {
+      "store": "continente",
+      "id": "Ovos|un.",
+      "cents": 179,
+      "pack": 6,
+      "label": "Ovos de solo M Continente · 6 un.",
+      "url": "https://www.continente.pt/produto/ovos-de-solo-classe-m-continente-6455524.html",
+      "observedOn": "2026-12-18",
+      "until": "2026-12-24",
+      "scope": "online",
+      "format": "pack"
+    },
+    {
+      "store": "continente",
+      "id": "Atum em lata|un.",
+      "cents": 99,
+      "pack": 1,
+      "label": "Atum em óleo Continente · 120 g (85 g escorrido)",
+      "url": "https://www.continente.pt/produto/atum-posta-em-oleo-vegetal-continente-7241158.html",
+      "observedOn": "2026-12-18",
+      "until": "2026-12-24",
+      "scope": "online",
+      "format": "pack"
+    },
+    {
+      "store": "continente",
+      "id": "Batata|g",
+      "cents": 399,
+      "pack": 3000,
+      "label": "Batata branca Continente · 3 kg",
+      "url": "https://www.continente.pt/produto/batata-branca-continente-5454781.html",
+      "observedOn": "2026-12-18",
+      "until": "2026-12-24",
+      "scope": "online",
+      "format": "pack"
+    },
+    {
+      "store": "continente",
+      "id": "Bifes finos de frango|g",
+      "cents": 494,
+      "pack": 550,
+      "label": "Bifes de frango extrafinos Continente · 550 g aprox. (8,99 €/kg)",
+      "url": "https://www.continente.pt/produto/bifes-de-frango-extrafino-continente-7069726.html",
+      "observedOn": "2026-12-18",
+      "until": "2026-12-24",
+      "scope": "online",
+      "format": "pack"
+    },
+    {
+      "store": "intermarche",
+      "id": "Arroz|g",
+      "cents": 119,
+      "pack": 1000,
+      "label": "Arroz agulha Caçarola · 1 kg",
+      "url": "https://intermarche.pt/product/arroz-agulha-extra-longo-emb.-1-kg/5601255322128",
+      "observedOn": "2026-12-18",
+      "until": "2026-12-24",
+      "scope": "online",
+      "format": "pack"
+    },
+    {
+      "store": "intermarche",
+      "id": "Massa|g",
+      "cents": 69,
+      "pack": 500,
+      "label": "Esparguete PorSi · 500 g",
+      "url": "https://intermarche.pt/product/massa-esparguete-500g/5604260000180",
+      "observedOn": "2026-12-18",
+      "until": "2026-12-24",
+      "scope": "online",
+      "format": "pack"
+    }
+  ]
+}
